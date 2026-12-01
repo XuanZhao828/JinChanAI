@@ -66,6 +66,42 @@ async function answering(state: unknown = READY, always = false): Promise<string
 const status = async (profile: string, url = 'http://127.0.0.1:9') =>
   JSON.parse((await run('status', '--profile', profile, '--url', url)).stdout) as { pids: number[]; manually_stopped: boolean }
 
+it('uses the current profile launch URL to check authenticated health without printing credentials', async () => {
+  processes(service(sleeper()))
+  const requests: string[] = []
+  server = createServer((request, response) => {
+    requests.push(request.url!)
+    if (request.url === '/?token=private-test-token') {
+      response.writeHead(303, { location: '/', 'set-cookie': 'dsh-test=owner; Path=/; HttpOnly' }).end(); return
+    }
+    if (request.headers.cookie !== 'dsh-test=owner') { response.writeHead(401).end(); return }
+    if (request.url === '/') { response.writeHead(200).end('<html></html>'); return }
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(READY))
+  })
+  await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve))
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  mkdirSync(join(root, '.artifacts'), { recursive: true })
+  writeFileSync(join(root, '.artifacts', 'dsh-superagent-superagent-20261130-000000-1.log'), `dsh web: ${url}/?token=private-test-token\n`)
+  const result = await run('status', '--url', url)
+  expect(result.code).toBe(0)
+  expect(JSON.parse(result.stdout)).toMatchObject({ health: { runtime: 'ready' } })
+  expect(result.stdout + result.stderr).not.toMatch(/private-test-token|dsh-test=owner/)
+  expect(requests).toContain('/?token=private-test-token')
+})
+
+it('does not use another origin or another profile launch URL for authenticated health', async () => {
+  processes(service(sleeper()))
+  const requests: string[] = []
+  server = createServer((request, response) => { requests.push(request.url!); response.writeHead(401).end() })
+  await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve))
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  mkdirSync(join(root, '.artifacts'), { recursive: true })
+  writeFileSync(join(root, '.artifacts', 'dsh-superagent-superagent-20261130-000000-1.log'), 'dsh web: http://127.0.0.1:9/?token=wrong-origin\n')
+  writeFileSync(join(root, '.artifacts', 'dsh-superagent-other-20261130-000000-1.log'), `dsh web: ${url}/?token=wrong-profile\n`)
+  expect((await run('status', '--url', url)).code).toBe(1)
+  expect(requests).toEqual(['/orchestrator/api/state'])
+})
+
 it('refuses to stop when two processes serve the profile, before it writes the stop marker', async () => {
   processes(service(sleeper()), `${sleeper()} node node /opt/dsh --profile=superagent`)
   expect(await run('stop')).toMatchObject({ code: 1, stderr: expect.stringContaining('Multiple dsh-superagent processes found') })
@@ -98,6 +134,7 @@ it('records the service PID at start, and still refuses a second instance the sc
   expect(tmux).toEqual(expect.arrayContaining(['-P', '-F', '#{pane_pid}', '-c', checkout]))
   const log = new RegExp(`>> '${checkout}/\\.artifacts/dsh-superagent-superagent-\\d{8}-\\d{6}-\\d+\\.log' 2>&1$`)
   expect(tmux.find(word => word.startsWith('umask 077; exec '))).toMatch(log)
+  expect(tmux.find(word => word.startsWith('umask 077; exec '))).toContain('PATH=')
   const second = sleeper()
   started(service(pid), `${second} node node /opt/dsh --profile superagent`)
   const again = await run('start', '--url', url, '--timeout', '10')

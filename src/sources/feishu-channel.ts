@@ -17,6 +17,14 @@ const gone = (error: unknown): boolean => error instanceof CliError && error.cod
   || /withdrawn/i.test(error.message) || (Math.floor(error.code / 100) === 2300 && /not found/i.test(error.message)))
 /** Replies in the topic of the target message; Feishu keeps at most one reply per idempotency key (the outgoing message's `message.id`). */
 export async function sendFeishu(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'> {
+  // Reminder deadlines create a new visible message in the original chat;
+  // the reminder owner/destination are revalidated by Runtime's Outbox guard.
+  if (message.kind === 'notice' && message.channel.address.reminderId) {
+    const chatId = message.channel.address.chatId
+    if (!chatId || !/^oc_[a-zA-Z0-9]+$/.test(chatId)) throw new Error('Missing Feishu reminder chat')
+    await host.commands.lark(['im', '+messages-send', '--chat-id', chatId, '--text', checkedImText(message.text), '--idempotency-key', message.id])
+    return 'sent'
+  }
   const messageId = message.channel.address.messageId
   if (!messageId) throw new Error('Missing Feishu reply target')
   const text = checkedImText(message.text)

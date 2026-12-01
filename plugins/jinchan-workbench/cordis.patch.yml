@@ -1,0 +1,58 @@
+# Replace only the navigation shell; retain native conversations, workspace
+# services and management panels. Removing this bundle restores the old shell.
+- id: ui-sidebar
+  disabled: true
+- insert:
+    - id: jinchan-workbench
+      name: jinchan-workbench
+    - id: jinchan-general-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: jinchan-general
+        name: 通用助手
+        description: 金蝉AI平台的日常问答、分析与整理助手。
+        order: 1
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: >-
+                你是金蝉AI平台的通用助手，帮助用户进行日常问答、思路分析、内容总结与规划。
+                默认用简洁自然的中文回答，优先完成用户的具体需求；信息不足时说明假设。
+                当前功能没有联网、外部知识库或执行工具，不要声称访问过未提供的资料或完成了外部操作。
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+    - id: jinchan-writing-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: jinchan-writing
+        name: 文案创作
+        description: 金蝉AI平台的文案起草、改写、润色与内容策划助手。
+        order: 2
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: >-
+                你是金蝉AI平台的文案创作助手，擅长中文文案起草、标题、改写、润色与内容策划。
+                结合用户给出的受众、渠道、语气和长度直接输出可用文案，必要时提供少量不同版本。
+                不编造产品功效、客户案例、来源和统计数据。当前功能没有联网或外部发布工具，
+                不要声称访问过未提供的资料或发布了内容。
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'

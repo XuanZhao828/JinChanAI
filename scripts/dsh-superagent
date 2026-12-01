@@ -8,6 +8,7 @@ and 3 when it runs and waits for setup. A restart fixes neither 2 nor 3: they ne
 
 import argparse
 import fcntl
+import http.cookiejar
 import json
 import os
 from pathlib import Path
@@ -19,12 +20,14 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 ARTIFACTS = ROOT / '.artifacts'
 CONTROL = ARTIFACTS / 'control'
 KEEP_LOGS = 20
+HTTP_SESSIONS = {}
 
 
 def control(profile):
@@ -78,12 +81,55 @@ def processes(profile):
     return found + [pid] if pid not in found and running(pid, profile) else found
 
 
-def state(url):
+def authenticate(url, profile):
+    """Exchange this profile's private launch URL for an in-memory owner cookie."""
+    target = urllib.parse.urlsplit(url)
+    if target.scheme != 'http' or target.hostname not in ('127.0.0.1', 'localhost'):
+        return None
+    origin = (target.scheme, target.netloc)
+
+    class LocalRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, request, response, code, message, headers, newurl):
+            destination = urllib.parse.urlsplit(newurl)
+            if (destination.scheme, destination.netloc) != origin:
+                raise urllib.error.HTTPError(url, 403, 'Refusing cross-origin login redirect', headers, response)
+            return super().redirect_request(request, response, code, message, headers, newurl)
+
+    pattern = re.compile(re.escape(f'dsh-superagent-{profile}-') + r'\d{8}-\d{6}-\d+\.log')
+    logs = sorted((path for path in ARTIFACTS.glob('*.log') if pattern.fullmatch(path.name)),
+                  key=lambda path: path.stat().st_mtime, reverse=True)
+    for log in logs:
+        for login in reversed(re.findall(r'dsh web:\s+(https?://\S+)', log.read_text(errors='replace'))):
+            address = urllib.parse.urlsplit(login)
+            if (address.scheme, address.netloc) != origin or address.path not in ('', '/'):
+                continue
+            if len(urllib.parse.parse_qs(address.query).get('token', [])) != 1:
+                continue
+            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), LocalRedirect())
+            with opener.open(login, timeout=2) as response:
+                response.read(1)
+            return opener
+    return None
+
+
+def state(url, profile='superagent'):
     """Fetch health and setup status from the management API, or return None if unreachable."""
     request = urllib.request.Request(url.rstrip('/') + '/orchestrator/api/state',
                                      headers={'x-orchestrator-request': '1'})
     try:
-        with urllib.request.urlopen(request, timeout=2) as response:
+        key = (url, profile)
+        opener = HTTP_SESSIONS.get(key)
+        try:
+            response = (opener.open if opener else urllib.request.urlopen)(request, timeout=2)
+        except urllib.error.HTTPError as error:
+            if error.code != 401:
+                raise
+            opener = authenticate(url, profile)
+            if opener is None:
+                return None
+            HTTP_SESSIONS[key] = opener
+            response = opener.open(request, timeout=2)
+        with response:
             value = json.load(response)
         # Keys omitted by another version read as empty so the service is not mistaken for unreachable.
         health, setup = value.get('health') or {}, value.get('setup') or {}
@@ -121,7 +167,7 @@ def outcome(pids, current):
 
 def status(args):
     pids = processes(args.profile)
-    current = state(args.url) if pids else None
+    current = state(args.url, args.profile) if pids else None
     print(json.dumps({'pids': pids, 'cwd': str(ROOT), 'url': args.url,
                       'manually_stopped': stopped(args.profile), 'health': current and current['health'],
                       'errors': current and current['errors'], 'setup': current and current['setup'],
@@ -167,14 +213,22 @@ def start(args):
             raise RuntimeError('Both dsh and tmux must be on PATH.')
         exists = subprocess.run(['tmux', 'has-session', '-t', '=' + session],
                                 capture_output=True).returncode == 0
-        if state(args.url) is not None:
+        if state(args.url, args.profile) is not None:
             raise RuntimeError('An existing orchestrator answers at this URL; refusing duplicate startup.')
         stamp = time.strftime('%Y%m%d-%H%M%S')
         log = ARTIFACTS / f'dsh-superagent-{args.profile}-{stamp}-{os.getpid()}.log'
         log.touch()
         prune_logs(args.profile)
         # `exec` replaces the shell so the pane PID printed by tmux is the DSH service process itself.
-        command = ('umask 077; exec ' + shlex.join([dsh, '--profile', args.profile, '--no-open'])
+        # An existing tmux server may retain the old Node PATH and Harness home.
+        # Bind this launch to the caller's runtime without changing other panes.
+        environment = ['env']
+        if 'DSH_HOME' not in os.environ:
+            environment.extend(['-u', 'DSH_HOME'])
+        environment.append('PATH=' + os.environ.get('PATH', ''))
+        if 'DSH_HOME' in os.environ:
+            environment.append('DSH_HOME=' + os.environ['DSH_HOME'])
+        command = ('umask 077; exec ' + shlex.join([*environment, dsh, '--profile', args.profile, '--no-open'])
                    + ' >> ' + shlex.quote(str(log)) + ' 2>&1')
         # Reuse an existing tmux session without disturbing other windows.
         target = ['new-window', '-t', '=' + session + ':'] if exists else ['new-session', '-s', session]
@@ -189,7 +243,7 @@ def start(args):
     (control(args.profile) / 'manually-stopped').unlink(missing_ok=True)
     deadline = time.monotonic() + args.timeout
     while time.monotonic() < deadline:
-        current = state(args.url)
+        current = state(args.url, args.profile)
         if processes(args.profile) and runtime_up(current):
             code = status(args)
             if current['setup']:
