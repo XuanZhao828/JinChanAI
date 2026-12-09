@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 /** Route business requests before general conversation; the chat model has no database or tool access. */
 export function isReportRequest(text) {
   return /日报|周报|干了什么|做了什么|干了啥|做了啥|本周工作|下周工作|下周计划/.test(text)
@@ -17,15 +19,26 @@ export function createChatter(llm, route, lifetime) {
       + '你只能使用当前问题和所提供的普通聊天历史。你没有数据库、通讯录、文件或联网工具，不能执行操作，也不要声称已执行。'
       + '员工周报由独立业务流程按账号权限处理；你看不到任何员工的工作记录，不能编造。需要查询真实周报时，提示私聊机器人使用“查询我的周报”或“查询姓名的周报”。'
       + '回答一般问题时直接回答，不要把普通聊天改写成周报，不要输出JSON草稿，不要附加无关的周报操作说明。';
+    const userMessage = text => ({ id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] });
+    // Harness history requires identified messages and assistant source metadata even for plain text.
+    // The local journal stores text only, so replay it on this route without native reasoning/replay state.
     const messages = [...history.flatMap(turn => [
-      { role: 'user', content: [{ type: 'text', text: turn.input }] },
-      { role: 'assistant', content: [{ type: 'text', text: turn.output }] },
-    ]), { role: 'user', content: [{ type: 'text', text }] }];
+      userMessage(turn.input),
+      { id: randomUUID(), role: 'assistant', source: { kind: 'model', provider: call.config.provider, model: call.config.model },
+        content: [{ type: 'text', text: turn.output }] },
+    ]), userMessage(text)];
     let output = ''; let finished = false;
     for await (const chunk of call.stream({ ...call.config, signal, system, messages, tools: [] })) {
       if (chunk.type === 'text-delta') output += chunk.text;
       if (output.length > 6500) throw new Error('CHAT_OUTPUT_TOO_LONG');
-      if (chunk.type === 'finish') finished = chunk.reason.kind === 'stop';
+      if (chunk.type === 'finish') {
+        if (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted') {
+          const error = new Error(chunk.reason.failure?.message || 'CHAT_UNAVAILABLE');
+          error.code = chunk.reason.failure?.code || 'CHAT_UNAVAILABLE';
+          throw error;
+        }
+        finished = chunk.reason.kind === 'stop';
+      }
     }
     if (!finished || !output.trim()) throw new Error('CHAT_UNAVAILABLE');
     return output.trim();
