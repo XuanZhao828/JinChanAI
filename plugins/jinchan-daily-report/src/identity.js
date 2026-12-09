@@ -1,4 +1,5 @@
 import { validWecomTrigger } from './wecom-protocol.js';
+import { canSubmitReport, readableEmployeeIds } from './roles.js';
 /** Only trusted event metadata determines the actor. Names in message text never authenticate anyone. */
 export function actorFor(config, trigger, appId) {
   if (appId === config.appId && validWecomTrigger(config, trigger)) {
@@ -8,6 +9,6 @@ export function actorFor(config, trigger, appId) {
   return config.participants.find(p => p.feishuOpenId === trigger.actor.id);
 }
 export function readableEmployees(config, actor) {
-  const allowed = actor.role === 'manager' ? actor.queryScopeFeishuOpenIds : [actor.feishuOpenId];
-  return config.participants.filter(p => p.role === 'employee' && allowed.includes(p.feishuOpenId));
+  const allowed = readableEmployeeIds(actor);
+  return config.participants.filter(p => canSubmitReport(p) && allowed.includes(p.feishuOpenId));
 }

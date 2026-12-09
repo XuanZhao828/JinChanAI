@@ -2,6 +2,7 @@ import mysql from 'mysql2/promise';
 import { readFileSync } from 'node:fs';
 import { parseReportBody } from './report-body.js';
 import { validateWeek } from './intent.js';
+import { canSubmitReport, readableEmployeeIds } from './roles.js';
 
 export function createPool(config) {
   return mysql.createPool({ host: config.host, port: config.port || 3306, user: config.user, password: config.password,
@@ -35,7 +36,7 @@ export class ReportRepository {
     return member;
   }
   async confirm(actor, draft, trigger) {
-    if (actor.role !== 'employee' || draft.actor !== actor.feishuOpenId) throw new Error('FORBIDDEN');
+    if (!canSubmitReport(actor) || draft.actor !== actor.feishuOpenId) throw new Error('FORBIDDEN');
     const c = await this.pool.getConnection();
     try {
       await c.beginTransaction();
@@ -62,8 +63,8 @@ export class ReportRepository {
       VALUES(?,?,?,?,?,?,?,UTC_TIMESTAMP(3))`, [id, actor, action, JSON.stringify(targets), start, end, count]);
   }
   async query(actor, targets, range, eventId) {
-    const allowed = actor.role === 'manager' ? actor.queryScopeFeishuOpenIds : [actor.feishuOpenId];
-    if (!targets.length || targets.some(p => p.role !== 'employee' || !allowed.includes(p.feishuOpenId))) throw new Error('FORBIDDEN');
+    const allowed = readableEmployeeIds(actor);
+    if (!targets.length || targets.some(p => !canSubmitReport(p) || !allowed.includes(p.feishuOpenId))) throw new Error('FORBIDDEN');
     const c = await this.pool.getConnection();
     try {
       await c.beginTransaction();

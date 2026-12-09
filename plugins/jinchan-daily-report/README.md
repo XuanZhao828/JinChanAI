@@ -107,6 +107,8 @@
 
 企微账号通过参与者 `wecomUserId` 关联到同一员工。老板 `queryScopeFeishuOpenIds` 查询范围沿用，不按自报姓名授予权限，也不创建第二套员工。管理员可用已知且核实的userid绑定；不知道时让本人私聊“绑定测试”，从本机 `wecom_contacts` 按12位码核对userid后配置。绑定码自身不授予权限。
 
+参与者支持三种角色：`employee`（提交和查询本人周报）、`manager`（查询授权员工周报）、`employee_manager`（同时具有两者权限）。双重角色沿用同一个员工ID，可语音/文字提交、操作本人卡片，并查询 `queryScopeFeishuOpenIds` 内的员工；这些查询对象也可以是双重角色。本人查询始终限定为自己，“全部员工”只查询当前授权范围及本人，不自动开放给其他员工，也不能代替他人确认草稿。双重角色存入现有 `role VARCHAR(16)` 字段，无需增加表或重建员工记录。调整私有配置后重启，启动流程会同步数据库角色。
+
 企微凭据文件独立保存为600权限的JSON：`{"botId":"实际ID","secret":"实际密钥"}`。配置 `wecom.enabled`、`botId`、`credentialsFile` 绝对路径和 `enabledAt`。同Bot只能运行一个连接；被替换时显示 `replaced`，须停掉重复实例再重启。
 
 被动回复在原有流式消息上更新，最长重试至接收后5分钟，超时记录 `WECOM_REPLY_EXPIRED` 并释放队列，不自动改成主动推送。断线期间的消息补发由平台决定。
@@ -126,6 +128,7 @@ MySQL固定TLS1.2。推荐配置 `caFile`；已有部署显式允许自签证书
 本机文件名保留 `stateDir/daily-report.sqlite` 和 `stateDir/wecom/daily-report.sqlite`，以继续使用原消息去重、身份绑定和普通聊天历史。**新草稿存入独立 `weekly_drafts` 表**，含 `week_start`、`week_end`；旧 `drafts` 表只用于识别旧编号，不写成新周报。`report_cards` 保存卡片与草稿绑定，`report_edits` 保存修改上下文，`outbox.reply_card` 保存待发送卡片；重启后可继续确认或修改。目录700、文件600，请与业务库一同备份。
 
 - `src/intent.js`：意图、上海时区、周区间和日期校验。
+- `src/roles.js`、`src/identity.js`：单一/双重角色能力、跨平台身份和员工查询范围。
 - `src/service.js`：语音材料、草稿、确认、修改、重试、授权查询与展示。
 - `templates/weekly-report.json`、`src/report-template.js`：独立周报模板及加载校验。
 - `src/report-body.js`、`prompts/weekly-report.md`、`src/model.js`：模板驱动的JSON校验和展示、通用润色规则、无工具模型调用。
