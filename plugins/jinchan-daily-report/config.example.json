@@ -1,0 +1,23 @@
+{
+  "enabled": true,
+  "enabledAt": "2026-12-04T00:00:00.000Z",
+  "appId": "cli_replace",
+  "groupChatIds": ["oc_replace"],
+  "stateDir": "/absolute/private/path/daily-report",
+  "participants": [
+    {"name": "员工甲", "feishuOpenId": "ou_employee", "role": "employee", "wecomUserId": "verified-employee-userid"},
+    {"name": "负责人乙", "feishuOpenId": "ou_manager", "role": "manager", "queryScopeFeishuOpenIds": ["ou_employee"], "wecomUserId": "verified-manager-userid"}
+  ],
+  "model": {"provider": "your-provider", "model": "your-model"},
+  "probeModel": false,
+  "speech": {"enabled": true, "provider": "local", "modelDir": "/absolute/private/path/models/sensevoice-int8"},
+  "wecom": {"enabled": false, "botId": "aib_replace", "enabledAt": "2026-12-08T00:00:00.000Z", "credentialsFile": "/absolute/private/path/wecom-bot.json"},
+  "database": {
+    "host": "mysql.example.internal",
+    "port": 3306,
+    "database": "jinchan",
+    "user": "jinchan_report_bot",
+    "password": "REPLACE_IN_PRIVATE_FILE",
+    "caFile": "/absolute/private/path/mysql-ca.pem"
+  }
+}

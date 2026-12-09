@@ -1,0 +1,23 @@
+{
+  "name": "jinchan-daily-report",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dependencies": {
+    "@wecom/aibot-node-sdk": "1.0.6",
+    "mysql2": "3.26.1",
+    "ogg-opus-decoder": "1.7.5",
+    "sherpa-onnx-node": "2.0.3"
+  }
+}

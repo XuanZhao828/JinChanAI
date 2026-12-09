@@ -24,10 +24,13 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx) {
+      if (window.__JINCHAN_FRONTEND__ === 'admin') {
+        return;
+      }
       ctx.slots.inject('sidebar.brand.name', () =>
-        ctx.slots.register({ name: 'sidebar.brand.name' }, BrandName));
+        ctx.slots.register({ name: 'sidebar.brand.name', priority: -100 }, BrandName));
       ctx.slots.inject('sidebar.brand.mark', () =>
-        ctx.slots.register({ name: 'sidebar.brand.mark' }, EmptyBrandMark));
+        ctx.slots.register({ name: 'sidebar.brand.mark', priority: -100 }, EmptyBrandMark));
       ctx.slots.inject('conversation.hero.brand.mark', () =>
         ctx.slots.register({ name: 'conversation.hero.brand.mark' }, EmptyHero));
 
@@ -37,6 +40,7 @@ window.__ModuleLoader__.load({
         // The current shell exposes the hero mark, but not the whole headline,
         // as a slot. Its marker identifies only that header's enclosing shell.
         style.textContent = `
+          [data-slot="conversation.hero.frame"] { display: none; }
           [class$="_brandMark"]:has([data-jinchan-hidden-mark]),
           [class$="_railMark"]:has([data-jinchan-hidden-mark]) { display: none; }
           button:has([data-jinchan-hidden-mark]) [class$="_panelIcon"] { display: inline !important; }
@@ -65,6 +69,6 @@ window.__ModuleLoader__.load({
       });
     }
 
-    return { inject: ['slots'], apply };
+    return { inject: ['slots', 'theme'], apply };
   },
 });

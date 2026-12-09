@@ -9,6 +9,8 @@
 
 界面插件位于 [`plugins/`](plugins/)，交互原型位于 [`prototypes/jinchan-workbench/`](prototypes/jinchan-workbench/)。功能区的安装与数据说明见 [插件文档](plugins/jinchan-workbench/README.md)。模型凭据、飞书凭据、聊天记录及部署备份由运行环境单独保存，不随代码分发。
 
+本机界面分为金蝉AI用户端（3082）和 Harness 原生管理端（3083），共用一个后端进程与机器人连接。使用 `dsh-superagent open-admin` 打开带认证的管理入口。当前两端均为本机 owner 访问，员工身份和数据权限需在业务接入时另行实现。
+
 ## Upstream prototype
 
 > **Research prototype for reference only, not an official DeepSeek product.** This code grew out of our team's day-to-day development work, with much of the engineering done by coding agents. Treat it as research code, not production-ready software. It may still contain bugs, and its coding style and engineering practices may be inconsistent. Review and adapt it before using it in your own environment.
@@ -49,7 +51,17 @@ Read the numbered documents in order; each builds only on the ones before it.
 
 ## Development
 
-`pnpm check` runs the typecheck, the tests and the build.
+金蝉AI的飞书/企业微信语音周报插件位于 [plugins/jinchan-daily-report](plugins/jinchan-daily-report/README.md)：支持整份周报确认入库、按员工授权查询及消息重试。启用独占周报模式后，飞书消息由该插件处理，配置和使用说明见插件文档。
+
+首次运行检查前，安装项目和周报插件各自锁定的依赖：
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --dir plugins/jinchan-daily-report install --frozen-lockfile --ignore-scripts
+pnpm check
+```
+
+`pnpm check` runs the typecheck, the tests and the build. The weekly-report tests use synthetic data and silence fixtures; they do not require production credentials or send platform messages.
 
 ## License
 

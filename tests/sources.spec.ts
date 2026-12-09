@@ -5,6 +5,7 @@ import { backfillChat, consumerRetry, feishuKind, feishuTriggerId, feishuRef, fe
 import { KV } from '../src/kv.ts'
 import { apply as applyFeishu, pollThreads as pollFeishuThreads } from '../src/sources/feishu.ts'
 import { runFeishu } from '../src/sources/feishu-loops.ts'
+import { topicEvent } from '../src/sources/feishu-trigger.ts'
 import { commentTrigger, githubAddress, githubChannel, issueTrigger, type GithubComment, type GithubIssue } from '../src/sources/github-trigger.ts'
 import { claimPull, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/github-pull.ts'
 import { ciCounts, ciFact, ciSummary } from '../src/sources/github-read.ts'
@@ -122,6 +123,15 @@ describe('feishu source', () => {
     expect(feishuTrigger({ message_id: 'om_3', chat_id: 'oc_1', chat_type: 'p2p', sender_id: 'ou_bot', sender_type: 'bot', content: 'me', create_time: '1' }, 'ou_bot', 'cli_bot')).toBeUndefined()
     expect(feishuTrigger(historyEvent({ message_id: 'om_4', chat_id: 'oc_1', create_time: '2', sender: { id: 'ou_x', sender_type: 'app' }, body: { content: '{"text":"from app"}' } }, 'oc_1', false), 'ou_bot', 'cli_bot')).toMatchObject({ human: false, text: 'from app', threads: [{ id: 'oc_1:om_4' }] })
   })
+  it('preserves voice message types across live, history and topic intake', () => {
+    const content = JSON.stringify({ file_key: 'file_voice', duration: 1000 })
+    const base = { message_id: 'om_voice', chat_id: 'oc_dm', chat_type: 'p2p', sender_id: MEMBER, sender_type: 'user', content, create_time: '1757376000000' }
+    const history = { message_id: 'om_voice', chat_id: 'oc_dm', create_time: base.create_time, msg_type: 'audio', body: { content }, sender: { id: MEMBER, sender_type: 'user' } }
+    for (const input of [{ ...base, message_type: 'audio' }, { ...base, msg_type: 'audio' }, historyEvent(history, 'oc_dm', true),
+      topicEvent({ ...history, content }, 'oc_dm', true, 'om_voice')]) {
+      expect(feishuTrigger(input, 'ou_bot', 'cli_bot')).toMatchObject({ text: content, meta: { direct: true, messageType: 'audio' } })
+    }
+  })
   it('polls subscribed threads and stores unseen replies as triggers on that thread', async () => {
     const h = host()
     const source = feishuTrigger({ message_id: 'om_root', chat_id: 'oc_1', chat_type: 'group', sender_id: MEMBER, sender_type: 'user', content: '@bot fix', create_time: '1', mentions: [{ id: 'ou_bot' }] }, 'ou_bot', 'cli_bot')!
@@ -170,7 +180,7 @@ describe('feishu source', () => {
     })
     await pollFeishuThreads(h)
     const live = feishuTrigger({ message_id: 'om_reply', chat_id: 'oc_dm', chat_type: 'p2p', sender_id: MEMBER, sender_type: 'user',
-      content: 'and the header',
+      content: 'and the header', message_type: 'text',
       create_time: String(Date.parse('2026-09-11 12:00')), root_id: 'om_root', thread_id: 'omt_dm' }, 'ou_bot', 'cli_bot')
     expect(h.receive.mock.calls.map(([trigger]) => trigger)).toEqual([live])
     expect(live).toMatchObject({ addressed: 'direct', threads: [{ source: 'feishu', id: 'oc_dm:om_root' }] })
@@ -284,6 +294,32 @@ describe('feishu source', () => {
     expect(scans).toHaveLength(1 + 14)
     expect(Object.keys(h.store.get<Record<string, string>>('feishu-history-threads:oc_team')!)).toHaveLength(14)
     expect(h.store.get<Record<string, string>>('feishu-history-threads:oc_team')!.omt_29).toBe(new Date(start + 29 * day).toISOString())
+    h.store.close()
+  })
+  it('routes history exclusively to a business inbox and never falls back when it fails', async () => {
+    const inbox = vi.fn(async () => 'stored' as const)
+    const h = host({ receiveInbox: inbox })
+    const settings = h.store.settings()
+    settings.sources.feishu!.config.inbox = 'jinchan-daily-report'
+    h.store.saveSettings(settings)
+    vi.spyOn(h.commands, 'withSignal').mockReturnValue(h.commands)
+    vi.spyOn(h.commands, 'lark').mockResolvedValue({ has_more: false, items: [
+      { message_id: 'om_business', chat_id: 'oc_team', create_time: String(Date.now()),
+        sender: { id: MEMBER, sender_type: 'user' }, body: { content: '{"text":"日报"}' } },
+    ] })
+    const recover = () => backfillChat(h, 'oc_team', false, new Date(Date.now() - 60_000).toISOString(), new Date().toISOString(), new AbortController().signal)
+    await recover()
+    expect(inbox).toHaveBeenCalledWith('jinchan-daily-report', expect.objectContaining({ text: '日报' }))
+    expect(h.receive).not.toHaveBeenCalled()
+    inbox.mockRejectedValueOnce(new Error('Business inbox unavailable'))
+    await expect(recover()).rejects.toThrow('Business inbox unavailable')
+    expect(h.receive).not.toHaveBeenCalled()
+    settings.sources.feishu!.config.directMessages = false
+    h.store.saveSettings(settings)
+    const before = inbox.mock.calls.length
+    await backfillChat(h, 'oc_team', true, new Date(Date.now() - 60_000).toISOString(), new Date().toISOString(), new AbortController().signal)
+    expect(inbox).toHaveBeenCalledTimes(before)
+    expect(feishuKind.schema.parse({ inbox: '' }).inbox).toBeUndefined()
     h.store.close()
   })
   it('skips and counts a history message it cannot read, and takes in the others', async () => {

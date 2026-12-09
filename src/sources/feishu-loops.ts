@@ -24,6 +24,15 @@ const bot = (ctx: SourceContext): FeishuBot => {
   return resolved
 }
 async function receive(ctx: SourceContext, trigger: Trigger): Promise<void> {
+  const config = enabled(ctx)
+  const inbox = config?.inbox
+  if (inbox) {
+    if (trigger.meta.direct === true ? !config.directMessages
+      : !config.chats.some(chat => chat.chatId === trigger.meta.chatId) && config.otherChats === 'none') return
+    if (!ctx.receiveInbox) throw new Error(`Business inbox unavailable: ${inbox}`)
+    await ctx.receiveInbox(inbox, trigger)
+    return
+  }
   await ctx.receive(trigger)
   const chatId = String(trigger.meta.chatId ?? '')
   if (!chatId) return

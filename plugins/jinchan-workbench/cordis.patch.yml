@@ -1,7 +1,4 @@
-# Replace only the navigation shell; retain native conversations, workspace
-# services and management panels. Removing this bundle restores the old shell.
-- id: ui-sidebar
-  disabled: true
+# Both native and Jinchan shells are installed; the entrance selects the UI.
 - insert:
     - id: jinchan-workbench
       name: jinchan-workbench

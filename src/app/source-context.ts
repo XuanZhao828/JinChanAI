@@ -24,6 +24,8 @@ export interface SourceContextDeps {
   readonly feishuProblem?: SetupProblem | undefined
   /** Hands a Trigger to the Engine and schedules the pass that assesses it. */
   receive(trigger: Trigger): ReceiveResult | Promise<ReceiveResult>
+  receiveInbox?(id: string, trigger: Trigger): Promise<ReceiveResult>
+  processingAllowed?(): boolean
 }
 
 /**
@@ -44,6 +46,11 @@ export function sourceContextOf(deps: SourceContextDeps, kind: { kind: string; h
       return instance?.enabled ? instance.config : undefined
     },
     receive: trigger => deps.receive(trigger),
+    receiveInbox: async (id, trigger) => {
+      if (!deps.receiveInbox) throw new Error(`Business inbox unavailable: ${id}`)
+      return deps.receiveInbox(id, trigger)
+    },
+    processingAllowed: () => deps.processingAllowed?.() ?? true,
     atomic: work => store.atomic(work),
     state: {
       get: name => store.get(name),

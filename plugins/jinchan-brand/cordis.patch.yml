@@ -1,5 +1,3 @@
-- id: ui-brand-official
-  disabled: true
 - insert:
     - id: jinchan-brand
       name: jinchan-brand

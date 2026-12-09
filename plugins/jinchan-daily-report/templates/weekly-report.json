@@ -1,0 +1,24 @@
+{
+  "id": "weekly-report",
+  "version": 1,
+  "sections": [
+    {
+      "key": "this_week_work",
+      "title": "本周工作",
+      "description": "员工本周实际开展的工作事项，保留真实进度、成果和困难。"
+    },
+    {
+      "key": "next_week_work",
+      "title": "下周工作",
+      "description": "员工明确提供的下周工作计划。“下周工作/下周计划/下周准备”之后的事项放在这里，不能写成本周已经完成。"
+    }
+  ],
+  "limits": {
+    "maxItemsPerSection": 30,
+    "maxItemChars": 1000,
+    "targetDisplayChars": 4500,
+    "maxDisplayChars": 5000,
+    "maxJsonChars": 12000
+  },
+  "emptySectionText": "未提供"
+}

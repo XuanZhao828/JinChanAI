@@ -262,7 +262,7 @@ def start(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['start', 'stop', 'restart', 'status'])
+    parser.add_argument('action', choices=['start', 'stop', 'restart', 'status', 'open-admin'])
     parser.add_argument('--profile', default=os.environ.get('DSH_SUPERAGENT_PROFILE') or 'superagent',
                         help='DSH profile that loads dsh-superagent; its tmux session is dsh-<profile>.')
     parser.add_argument('--url', default=os.environ.get('DSH_SUPERAGENT_URL') or 'http://127.0.0.1:3082',
@@ -288,6 +288,32 @@ def main():
             return 0
         if args.action == 'status':
             return status(args)
+        if args.action == 'open-admin':
+            if not runtime_up(state(args.url, args.profile)):
+                raise RuntimeError('Service is not ready; start it first.')
+            target = urllib.parse.urlsplit(args.url)
+            port = int(os.environ.get('JINCHAN_ADMIN_PORT', '3083'))
+            if target.hostname not in ('127.0.0.1', 'localhost') or not 1024 <= port <= 65535:
+                raise RuntimeError('Native admin entrance must be local.')
+            logs = sorted(ARTIFACTS.glob(f'dsh-superagent-{args.profile}-*.log'),
+                          key=lambda path: path.stat().st_mtime, reverse=True)
+            for log in logs:
+                for login in reversed(re.findall(r'dsh web:\s+(https?://\S+)', log.read_text(errors='replace'))):
+                    parsed = urllib.parse.urlsplit(login)
+                    if (parsed.scheme, parsed.netloc) != (target.scheme, target.netloc) or parsed.path != '/':
+                        continue
+                    if len(urllib.parse.parse_qs(parsed.query).get('token', [])) != 1:
+                        continue
+                    admin = parsed._replace(netloc=f'127.0.0.1:{port}').geturl()
+                    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+                    with opener.open(admin, timeout=5) as response:
+                        if response.geturl() != f'http://127.0.0.1:{port}/' or response.status != 200:
+                            raise RuntimeError('Native admin authentication failed.')
+                    subprocess.run(['open' if sys.platform == 'darwin' else 'xdg-open', admin], check=True,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    print(f'Native admin opened at http://127.0.0.1:{port}/')
+                    return 0
+            raise RuntimeError('No valid launch URL found; restart the service.')
         if args.action in ('stop', 'restart'):
             # Only a stop keeps automatic recovery off; a restart whose stop timed out leaves it on.
             stop(args, intentional=args.action == 'stop')

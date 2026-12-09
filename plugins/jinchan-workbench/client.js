@@ -29,11 +29,14 @@ window.__ModuleLoader__.load({
       try { return JSON.parse(localStorage.getItem(storageKey)) || {}; } catch { return {}; }
     }
     function apply(ctx) {
+      if (window.__JINCHAN_FRONTEND__ === 'admin') {
+        return;
+      }
       const saved = readNavigation();
       let state = {
         features: [], panels: [], phase: 'loading', error: '', busy: false,
         selected: typeof saved.selected === 'string' ? saved.selected : 'general',
-        mode: saved.mode === 'management' ? 'management' : 'features',
+        mode: 'features',
         panel: typeof saved.panel === 'string' ? saved.panel : pluginsPanelId,
         last: saved.last && typeof saved.last === 'object' ? saved.last : {},
       };
@@ -93,19 +96,16 @@ window.__ModuleLoader__.load({
           if (turn === sequence) update({ busy: false });
         }
       }
-      function management() {
-        selectManagementPanel(state.panel);
-      }
       function selectManagementPanel(id) {
+        if (id !== pluginsPanelId) return;
         sequence++;
         ctx.layout.beginNavigation();
         const panel = state.panels.some(item => item.id === id) ? id : pluginsPanelId;
         ctx.layout.selectPanel(panel);
-        update({ mode: 'management', panel, busy: false, error: '' }, true);
+        update({ mode: 'features', panel, busy: false, error: '' }, true);
       }
       function newChat() {
-        if (state.mode === 'management') ctx.uiWorkspace.startSession();
-        else void openFeature(state.selected, true);
+        void openFeature(state.selected, true);
       }
       function syncPanels() {
         const panels = ctx.slots.entriesOfSlot('sidebar.panellist').map(({ options }) => ({
@@ -205,16 +205,6 @@ window.__ModuleLoader__.load({
       }
       function PluginsIcon({ size = 18 }) { return h(Icon, { name: 'grid', size }); }
       function Sidebar(props) {
-        // Management keeps a standalone workspace scroller below its fixed
-        // navigation. New Harness versions request this capability explicitly.
-        const [sectionScroller] = useState(() => ({
-          bindScrollerRef: element => {
-            if (!element) return;
-            const previous = element.style.overscrollBehaviorY;
-            element.style.overscrollBehaviorY = 'contain';
-            return () => { element.style.overscrollBehaviorY = previous; };
-          },
-        }));
         const current = useSyncExternalStore(store.subscribe, store.getSnapshot);
         const list = props.useSessions(value => value);
         const workspace = props.useWorkspaces(value => value);
@@ -231,24 +221,18 @@ window.__ModuleLoader__.load({
         useEffect(() => { setQuery(''); }, [current.selected]);
         if (!wide) return h('nav', { className: 'jc-sidebar jc-rail', 'aria-label': '功能区' },
           h(Leading),
-          ...(current.mode === 'management' ? [
-            h('button', { key: 'back', className: 'jc-icon-button', title: '返回我的功能', 'aria-label': '返回我的功能', onClick: () => void openFeature(current.selected) }, h(Icon, { name: 'back' })),
-            ...current.panels.map(panel => h('button', {
-              key: panel.id, className: `jc-icon-button ${activePanel === panel.id ? 'is-active' : ''}`,
-              title: panel.label, 'aria-label': panel.label, 'data-panel': panel.id, onClick: () => selectManagementPanel(panel.id),
-            }, h(Icon, { name: panel.id === pluginsPanelId ? 'grid' : 'settings' }))),
-          ] : current.features.map(item => h('button', {
+          ...current.features.map(item => h('button', {
             key: item.id, className: `jc-icon-button ${current.mode === 'features' && current.selected === item.id ? 'is-active' : ''}`,
             title: item.name, 'aria-label': item.name, 'data-feature': item.id, onClick: () => void openFeature(item.id),
-          }, h(Icon, { name: item.icon })))),
-          h('button', { className: 'jc-icon-button jc-rail-bottom', title: '管理入口', 'aria-label': '管理入口', onClick: management }, h(Icon, { name: 'settings' })));
+          }, h(Icon, { name: item.icon }))),
+          h('button', { className: 'jc-icon-button jc-rail-bottom', title: '金蝉AI插件', 'aria-label': '金蝉AI插件', onClick: () => selectManagementPanel(pluginsPanelId) }, h(Icon, { name: 'grid' })));
         return h('nav', { className: 'jc-sidebar', 'aria-label': '功能区', 'data-jinchan-workbench': current.mode },
           h('div', { className: 'jc-brand' },
-            h('span', { className: 'jc-brand-name' }, props.renderSlot('sidebar.brand.name')),
+            h('span', { className: 'jc-brand-name' }, '金蝉AI平台'),
             h('button', { className: 'jc-icon-button', title: '收起功能区', 'aria-label': '收起功能区', onClick: () => ctx.layout.toggleSidebar() }, h(Icon, { name: 'panel' }))),
           h('button', { className: 'jc-new', 'data-action': 'new-chat', disabled: current.busy || current.phase !== 'ready', onClick: newChat },
             h(Icon, { name: 'plus' }), current.busy ? '正在打开…' : '新建对话'),
-          current.mode === 'features' ? h('div', { className: 'jc-content' },
+          h('div', { className: 'jc-content' },
             h('div', { className: 'jc-section-heading' }, h('span', null, '我的功能'), h('span', { className: 'jc-count' }, current.features.length || '')),
             h('div', { className: 'jc-functions', 'aria-label': '我的功能' }, ...current.features.map(item => h('button', {
               key: item.id, className: `jc-feature ${current.selected === item.id && !activePanel ? 'is-active' : ''}`,
@@ -268,41 +252,19 @@ window.__ModuleLoader__.load({
               }, h(Icon, { name: row.running ? 'chat' : 'clock', size: 15 }),
               h('span', null, row.blank ? '新对话' : row.title || '未命名对话'),
               row.running && h('span', { className: 'jc-running', 'aria-label': '正在回复' }))),
-              !history.length && h('p', { className: 'jc-empty' }, query ? '没有找到匹配的对话' : current.phase === 'loading' ? '正在加载功能…' : '从新建对话开始，记录会保存在这里。'))))
-            : h('div', { className: 'jc-content jc-management' },
-              h('button', { className: 'jc-return', onClick: () => void openFeature(current.selected) }, h(Icon, { name: 'back', size: 16 }), '返回我的功能'),
-              h('div', { className: 'jc-section-heading' }, '平台管理'),
-              ...current.panels.map(panel => h('button', {
-                key: panel.id, className: `jc-panel ${activePanel === panel.id ? 'is-active' : ''}`,
-                'data-panel': panel.id, onClick: () => selectManagementPanel(panel.id),
-              }, h(Icon, { name: panel.id === pluginsPanelId ? 'grid' : 'settings', size: 17 }), panel.id === 'dsh-superagent' ? 'Superagent 管理' : panel.label)),
-              h('div', { className: 'jc-old-workspaces' }, props.renderSlot('sidebar.workspaces',
-                { wide: true, expandSidebar: () => {} }, { hookContext: { useSectionScroller: () => sectionScroller } }))),
+              !history.length && h('p', { className: 'jc-empty' }, query ? '没有找到匹配的对话' : current.phase === 'loading' ? '正在加载功能…' : '从新建对话开始，记录会保存在这里。')))),
           current.error && h('div', { className: 'jc-error', role: 'alert' }, current.error,
             h('button', { onClick: () => current.phase === 'error' ? void loadFeatures() : void openFeature(current.selected) }, '重试')),
           h('div', { className: 'jc-footer' },
-            current.mode === 'features'
-              ? h('button', { className: 'jc-manage-button', 'data-action': 'management', onClick: management }, h(Icon, { name: 'settings' }), '管理入口', h(Icon, { name: 'chevron', size: 14 }))
-              : props.renderSlot('sidebar.settings', { wide: true }),
-            current.mode === 'management' && props.renderSlot('sidebar.footer.action', { wide: true })));
+            h('button', { className: 'jc-manage-button', 'data-action': 'catalog', onClick: () => selectManagementPanel(pluginsPanelId) }, h(Icon, { name: 'grid' }), '金蝉AI插件', h(Icon, { name: 'chevron', size: 14 }))));
       }
       ctx.slots.inject('sidebar', () => ctx.slots.register({
         name: 'sidebar',
-        children: {
-          'sidebar.brand.mark': { kind: 'single', scope: 'root' },
-          'sidebar.brand.name': { kind: 'single', scope: 'root' },
-          'sidebar.toggle.badge': { kind: 'single', scope: 'root' },
-          'sidebar.panellist': { kind: 'list', scope: 'root' },
-          'sidebar.panellist.actions': { kind: 'list', scope: 'root' },
-          'sidebar.workspaces': {
-            kind: 'single', scope: 'root',
-            inject: { hooks: { sectionScroller: (_standard, { useSectionScroller }) => useSectionScroller } },
-          },
-          'sidebar.settings': { kind: 'single', scope: 'root' },
-          'sidebar.footer.action': { kind: 'list', scope: 'root' },
-        },
+        priority: -100,
+        // Native sidebar owns the shared root slot declarations. This entry
+        // shadows its renderer only on the user entrance.
       }, Sidebar));
-      ctx.slots.inject('shell.leading', () => ctx.slots.register({ name: 'shell.leading' }, Leading));
+      ctx.slots.inject('shell.leading', () => ctx.slots.register({ name: 'shell.leading', priority: -100 }, Leading));
       ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: pluginsPanelId }, JinchanPlugins));
       ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
         name: 'sidebar.panellist', id: pluginsPanelId, order: -10, label: () => '金蝉AI插件',
@@ -379,6 +341,6 @@ window.__ModuleLoader__.load({
       @media(prefers-reduced-motion:reduce){.jc-sidebar button,.jc-leading button{transition:none}}
       @media(max-width:600px){.jc-sidebar{padding-top:14px}.jc-brand{margin-bottom:18px}.jc-brand-name{font-size:17px}}
     `;
-    return { inject: ['slots', 'layout', 'sessions', 'workspaces', 'uiWorkspace', 'locale'], apply };
+    return { inject: ['slots', 'layout', 'sessions', 'workspaces', 'uiWorkspace', 'locale', 'shortcuts'], apply };
   },
 });
