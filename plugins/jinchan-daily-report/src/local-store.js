@@ -34,7 +34,10 @@ export class LocalStore {
         input TEXT NOT NULL, output TEXT NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS report_cards (task_id TEXT PRIMARY KEY, draft_id TEXT NOT NULL, source_id TEXT UNIQUE NOT NULL);
       CREATE TABLE IF NOT EXISTS report_edits (actor TEXT NOT NULL, chat TEXT NOT NULL, draft_id TEXT NOT NULL,
-        event_id TEXT NOT NULL, PRIMARY KEY(actor,chat));`);
+        event_id TEXT NOT NULL, PRIMARY KEY(actor,chat));
+      CREATE TABLE IF NOT EXISTS report_agent_context (actor TEXT NOT NULL, chat TEXT NOT NULL, grant_key TEXT NOT NULL,
+        context TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(actor,chat));
+      CREATE TABLE IF NOT EXISTS report_agent_plans (source_id TEXT PRIMARY KEY, grant_key TEXT NOT NULL, plan TEXT NOT NULL);`);
     if (!this.db.prepare('PRAGMA table_info(outbox)').all().some(c => c.name === 'reply_card')) this.db.exec('ALTER TABLE outbox ADD COLUMN reply_card TEXT');
     if (!this.db.prepare('PRAGMA table_info(report_cards)').all().some(c => c.name === 'accepted_at')) this.db.exec('ALTER TABLE report_cards ADD COLUMN accepted_at TEXT');
   }
@@ -76,6 +79,25 @@ export class LocalStore {
     this.db.prepare(`UPDATE ${table} SET attempts=attempts+1,next_at=?,error=? WHERE id=?`).run(next, code, item.id);
   }
   draftForMessage(id) { return this.db.prepare('SELECT * FROM weekly_drafts WHERE source_id=?').get(id); }
+  reportContext(actor, chat, grantKey, now = Date.now()) {
+    const row = this.db.prepare('SELECT context FROM report_agent_context WHERE actor=? AND chat=? AND grant_key=? AND updated_at>?')
+      .get(actor, chat, grantKey, now - 24 * 3600000);
+    return row ? JSON.parse(row.context) : null;
+  }
+  clearReportContext(actor, chat) { this.db.prepare('DELETE FROM report_agent_context WHERE actor=? AND chat=?').run(actor, chat); }
+  saveReportContext(actor, chat, grantKey, context) {
+    this.db.prepare(`INSERT INTO report_agent_context(actor,chat,grant_key,context,updated_at) VALUES(?,?,?,?,?)
+      ON CONFLICT(actor,chat) DO UPDATE SET grant_key=excluded.grant_key,context=excluded.context,updated_at=excluded.updated_at`)
+      .run(actor, chat, grantKey, JSON.stringify(context), Date.now());
+  }
+  reportPlan(id, grantKey) {
+    const row = this.db.prepare('SELECT plan FROM report_agent_plans WHERE source_id=? AND grant_key=?').get(id, grantKey);
+    return row ? JSON.parse(row.plan) : null;
+  }
+  saveReportPlan(id, grantKey, plan) {
+    this.db.prepare('INSERT INTO report_agent_plans(source_id,grant_key,plan) VALUES(?,?,?) ON CONFLICT(source_id) DO UPDATE SET grant_key=excluded.grant_key,plan=excluded.plan')
+      .run(id, grantKey, JSON.stringify(plan));
+  }
   chatForMessage(id) { return this.db.prepare('SELECT output FROM chat_turns WHERE source_id=?').get(id)?.output; }
   chatHistory(actor, chat) {
     const rows = this.db.prepare('SELECT input,output FROM chat_turns WHERE actor=? AND chat=? ORDER BY rowid DESC LIMIT 6').all(actor, chat);

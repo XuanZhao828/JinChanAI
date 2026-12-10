@@ -351,10 +351,10 @@ describe('WeCom card transport and callback deadline',()=>{
       for(const id of ['newdraft','reload','privatechat','groupchat']){
         const packets=channel.client.packets.filter(p=>p.reqId===`req_${id}`).map(p=>p.body);
         const isDraft=['newdraft','reload'].includes(id);
-        expect(packets).toHaveLength(isDraft?3:2);
+        expect(packets).toHaveLength(isDraft?3:id==='groupchat'?1:2);
         expect(new Set(packets.map(p=>p.msgtype))).toEqual(new Set(['stream']));
         expect(new Set(packets.map(p=>p.stream.id)).size).toBe(1);
-        expect(packets.map(p=>p.stream.finish)).toEqual(isDraft?[false,false,true]:[false,true]);
+        expect(packets.map(p=>p.stream.finish)).toEqual(isDraft?[false,false,true]:id==='groupchat'?[true]:[false,true]);
         expect(packets.every(p=>!p.template_card)).toBe(true);
       }
       const all=channel.client.packets,cards=all.filter(p=>p.cmd==='aibot_send_msg');

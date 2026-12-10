@@ -13,11 +13,11 @@ export function isWorkMaterial(text) {
 }
 /** Group material that must stay in the private weekly-report flow rather than general chat. */
 export const isPrivateReportRequest = text => isReportRequest(text) || isWorkMaterial(text);
-export function createChatter(llm, route, lifetime) {
+export function createChatter(llm, route, lifetime, platform = '企业微信') {
   return async (text, history, group) => {
     const signal = AbortSignal.any([lifetime, AbortSignal.timeout(90000)]);
     const call = await llm.prepareCall({ ...route, maxTokens: 1800 }, signal);
-    const system = `你是金蝉AI助手。用自然、简洁的中文与用户聊天，提供解释、写作、分析和建议。当前是${group ? '企业微信群聊' : '企业微信私聊'}。\n`
+    const system = `你是金蝉AI助手。用自然、简洁的中文与用户聊天，提供解释、写作、分析和建议。当前是${platform}${group ? '群聊' : '私聊'}。\n`
       + '你只能使用当前问题和所提供的普通聊天历史。你没有数据库、通讯录、文件或联网工具，不能执行操作，也不要声称已执行。'
       + '员工周报由独立业务流程按账号权限处理；你看不到任何员工的工作记录，不能编造。需要查询真实周报时，提示私聊机器人使用“查询我的周报”或“查询姓名的周报”。'
       + '回答一般问题时直接回答，不要把普通聊天改写成周报，不要输出JSON草稿，不要附加无关的周报操作说明。';

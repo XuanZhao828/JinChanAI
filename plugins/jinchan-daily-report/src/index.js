@@ -11,6 +11,8 @@ import { createLocalRecognizer } from './voice-local.js';
 import { WecomChannel, loadWecomCredentials } from './wecom.js';
 import { createWecomKind, toOrchestratorTrigger } from './wecom-source.js';
 import { createChatter } from './chat.js';
+import { WeeklyReportAgent } from './report-agent.js';
+import { createReportAgentModel } from './report-agent-model.js';
 
 export const inject = ['orchestrator', 'llm'];
 export async function apply(ctx) {
@@ -20,11 +22,14 @@ export async function apply(ctx) {
   const local = new LocalStore(config.stateDir);
   const repository = new ReportRepository(createPool(config.database), config.appId);
   const lifetime = new AbortController();
+  const agentModel = createReportAgentModel(ctx.llm, config.model, lifetime.signal);
   let ready = false; let databaseError = null; let initializing = null;
   const service = new DailyReportService({ config, local, repository,
     appId: () => source.configured() ? source.deployment.feishu?.appId : undefined,
     allowed: () => ready && source.config('feishu')?.inbox === 'jinchan-daily-report' && source.config('feishu')?.directMessages === true && (source.processingAllowed?.() ?? true),
     draft: createDrafter(ctx.llm, config.model, lifetime.signal),
+    agent: new WeeklyReportAgent({ config, local, repository, model: agentModel }),
+    chat: createChatter(ctx.llm, config.model, lifetime.signal, '飞书'),
     transcribe: config.speech?.enabled ? createTranscriber(source.commands, config.stateDir, lifetime.signal, {
       recognize: config.speech.provider === 'local' ? createLocalRecognizer(config.speech.modelDir) : undefined,
     }) : undefined,
@@ -49,6 +54,11 @@ export async function apply(ctx) {
       appId: () => config.appId,
       allowed: () => ready && wecom?.state === 'ready' && (source.processingAllowed?.() ?? true),
       draft: createDrafter(ctx.llm, config.model, lifetime.signal),
+      agent: new WeeklyReportAgent({ config, local: wecomLocal, repository, model: agentModel }),
+      orchestrate: async t => {
+        const trigger = toOrchestratorTrigger(t);
+        return trigger ? wecomSource.receive(trigger) : 'filtered';
+      },
       chat: createChatter(ctx.llm, config.model, lifetime.signal),
       // The official voice callback already carries voice.content; speech never authorizes a confirmation.
       transcribe: async t => {
@@ -59,17 +69,13 @@ export async function apply(ctx) {
       send: (t, text, id, card) => wecom.send(t, text, id, card), log: code => ctx.logger.warn('WeCom daily report: %s', code) });
     wecom = new WecomChannel({ config: config.wecom, credentials: wecomCredentials,
       receive: t => wecomService.receive(t), tick: () => wecomService.tick(),
-      orchestrate: async t => {
-        const trigger = toOrchestratorTrigger(t);
-        return trigger ? wecomSource.receive(trigger) : 'filtered';
-      },
       cardStatus: (t, waiting) => wecomService.cardStatus(t, waiting),
       cardJournal: { accepted: task => wecomLocal.cardAccepted(task), markAccepted: task => wecomLocal.markCardAccepted(task) },
       log: code => ctx.logger.warn('WeCom: %s', code) });
   }
   const status = () => {
     const file = join(config.stateDir, 'health.json');
-    writeFileSync(`${file}.tmp`, JSON.stringify({ reportMode: 'weekly', database: ready ? 'ready' : databaseError || 'starting', model: service.modelStatus, speech: service.speechStatus,
+    writeFileSync(`${file}.tmp`, JSON.stringify({ reportMode: 'weekly', reportAgent: true, database: ready ? 'ready' : databaseError || 'starting', model: service.modelStatus, speech: service.speechStatus,
       speechProvider: config.speech?.enabled ? config.speech.provider : null,
       routing: source.config('feishu')?.inbox === 'jinchan-daily-report', processing: service.allowed(),
       wecom: wecom ? { reportCards: true, state: wecom.state, error: wecom.error || wecomService.error, model: wecomService.modelStatus,

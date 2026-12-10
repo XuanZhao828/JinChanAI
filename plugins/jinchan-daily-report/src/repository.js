@@ -87,4 +87,36 @@ export class ReportRepository {
     } catch (e) { await c.rollback(); throw e; } finally { c.release(); }
   }
   async close() { await this.pool.end(); }
+  /** Bounded, parameterized retrieval. The LLM never supplies SQL or employee IDs. */
+  async search(actor, targets, range, terms, eventId) {
+    const allowed = readableEmployeeIds(actor);
+    if (!targets.length || targets.length > 100 || targets.some(p => !canSubmitReport(p) || !allowed.includes(p.feishuOpenId))) throw new Error('FORBIDDEN');
+    const validDay = day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)
+      && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
+    if (!range || !validDay(range.end) || range.latest !== true && (!validDay(range.start) || range.start > range.end
+      || Date.parse(range.end) - Date.parse(range.start) > 373 * 86400000)
+      || !Array.isArray(terms) || terms.length > 6 || terms.some(s => typeof s !== 'string' || !s.trim() || s.length > 60)) throw new Error('REPORT_SEARCH_INVALID');
+    const c = await this.pool.getConnection();
+    try {
+      await c.beginTransaction();
+      const member = await this.member(c, actor); const ids = [];
+      for (const p of targets) ids.push((await this.member(c, p)).id);
+      const latest = range.latest === true;
+      const filter = latest ? 'r.week_start <= ?' : 'r.week_start BETWEEN ? AND ?';
+      const newer = latest ? 'newer.week_start <= ? AND (newer.week_start>r.week_start OR (newer.week_start=r.week_start AND newer.revision>r.revision))'
+        : 'newer.week_start=r.week_start AND newer.revision>r.revision';
+      // Keywords rank candidates, rather than excluding semantic matches. Recent rows remain a fallback.
+      // Escape SQL LIKE metacharacters using a fixed escape character; values remain bound parameters.
+      const patterns = terms.map(term => `%${term.replace(/[!%_]/g, char => `!${char}`)}%`);
+      const rank = patterns.length ? `(${patterns.map(() => "r.body LIKE ? ESCAPE '!'").join(' OR ')}) DESC,` : '';
+      const rows = await this.rows(c, `SELECT r.id,r.employee_id,r.week_start,r.week_end,r.revision,r.body,m.display_name
+        FROM jinchan_weekly_report r JOIN jinchan_report_member m ON m.id=r.employee_id
+        WHERE r.employee_id IN (${ids.map(() => '?').join(',')}) AND ${filter}
+        AND NOT EXISTS (SELECT 1 FROM jinchan_weekly_report newer WHERE newer.employee_id=r.employee_id AND ${newer})
+        ORDER BY ${rank}r.week_start DESC,r.employee_id LIMIT 65`,
+      [...ids, ...(latest ? [range.end, range.end] : [range.start, range.end]), ...patterns]);
+      await this.audit(c, eventId, member.id, 'weekly_query', ids, range.start, range.end, Math.min(rows.length, 64));
+      await c.commit(); return { rows: rows.slice(0, 64), partial: rows.length > 64 };
+    } catch (e) { await c.rollback(); throw e; } finally { c.release(); }
+  }
 }

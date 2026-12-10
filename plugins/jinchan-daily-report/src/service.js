@@ -7,21 +7,22 @@ import { reportCard } from './wecom-cards.js';
 import { validWecomTrigger } from './wecom-protocol.js';
 import { isReportRequest, isWorkMaterial, isPrivateReportRequest } from './chat.js';
 import { canSubmitReport, canManageReports } from './roles.js';
+import { privateReportNotice } from './report-agent.js';
 
-const help = (actor, voiceEnabled, cards = false) => [canSubmitReport(actor)
+const help = (actor, voiceEnabled, cards = false, agent = false) => [canSubmitReport(actor)
   ? '周报：描述本周工作、下周工作，我会整理整份草稿。' + (cards ? '核对后点击卡片“确认提交”；点“修改内容”后直接补充文字或语音，点“放弃”取消。发送“查看草稿”可取回待确认的卡片。' : '回复“确认 编号”入库，修改发“修改：补充内容”。')
     + '默认本周一至周日；补交请在开头注明“上周”或具体日期。查询发“查询我最近的周报”或“查询我的本周周报”。'
-    + (voiceEnabled ? '支持文字或语音；语音失败可发“重试语音”，查询请发文字。' : '')
+    + (voiceEnabled ? '支持文字或语音；语音失败可发“重试语音”。' + (agent ? '也可语音查询工作安排；入库仍须点击卡片或发送确认指令。' : '查询请发文字。') : '')
   : '', canManageReports(actor) ? '负责人查询：例如“查询赵轩最近的周报”“查询全部员工最近的周报”。仅返回授权员工已确认的整份周报，请在私聊操作。' : ''].filter(Boolean).join('\n');
 const periodOf = draft => ({ start: draft.week_start, end: draft.week_end });
 const periodLabel = draft => `${draft.week_start} 至 ${draft.week_end}`;
-const grantKey = (c, actor) => createHash('sha256').update(JSON.stringify([c.appId, actor || null])).digest('hex');
+const grantKey = (c, actor) => createHash('sha256').update(JSON.stringify([c.appId, actor || null, c.participants])).digest('hex');
 export const safeError = e => /arrearage|insufficient.?balance|欠费/i.test(String(e?.message || '')) ? 'MODEL_BILLING_REQUIRED'
   : /^[A-Z_0-9]+$/.test(e?.code || e?.message || '') ? (e.code || e.message).slice(0, 80) : 'SERVICE_UNAVAILABLE';
 
 export class DailyReportService {
-  constructor({ config, local, repository, draft, chat, transcribe, send, appId, channel = 'feishu', allowed = () => true, log = () => {} }) {
-    Object.assign(this, { config, local, repository, draft, chat, transcribe, send, appId, channel, allowed, log });
+  constructor({ config, local, repository, draft, chat, agent, orchestrate, transcribe, send, appId, channel = 'feishu', allowed = () => true, log = () => {} }) {
+    Object.assign(this, { config, local, repository, draft, chat, agent, orchestrate, transcribe, send, appId, channel, allowed, log });
     this.running = null; this.stopped = false; this.error = null; this.modelStatus = 'untested';
     this.speechStatus = transcribe ? 'untested' : 'disabled';
   }
@@ -75,6 +76,12 @@ export class DailyReportService {
     }
   }
   async handle(t, actor) {
+    if (this.agent && t.meta.direct !== true) {
+      // Classify before handing group text to the coding orchestrator. No private context or DB reads here.
+      if (t.meta.messageType === 'card' || await this.agent.group(t)) return privateReportNotice;
+      if (this.orchestrate) { await this.orchestrate(t); return ''; }
+      return this.converse(t);
+    }
     if (this.channel === 'wecom') {
       if (t.meta.messageType === 'card') return this.handleCard(t, actor);
       const text = t.text.trim();
@@ -83,9 +90,10 @@ export class DailyReportService {
         return this.converse(t);
       }
       // Explicit report requests and employee work material keep the existing confirmation workflow.
-      if (this.chat && !isReportRequest(text) && !(actor && this.local.editing(actor.feishuOpenId, t.meta.chatId)) && !((!actor || canSubmitReport(actor)) && isWorkMaterial(text))) return this.converse(t);
+      if (!this.agent && this.chat && !isReportRequest(text) && !(actor && this.local.editing(actor.feishuOpenId, t.meta.chatId)) && !((!actor || canSubmitReport(actor)) && isWorkMaterial(text))) return this.converse(t);
     }
     if (!actor) {
+      if (this.agent && !await this.agent.group(t)) return this.converse(t);
       if (this.channel === 'wecom') {
         const code = this.local.observeWecom(t.meta.botId, t.actor.id);
         return `企业微信机器人已连接，当前账号尚未绑定员工身份。\n你的绑定码：${code}\n请将绑定码提供给管理员，核对姓名后开通周报权限。`;
@@ -97,7 +105,7 @@ export class DailyReportService {
     let text = t.text.trim();
     if (this.channel === 'wecom' && t.meta.messageType === 'text' && /^(绑定测试|我的身份)$/.test(text)) {
       const roles = [canSubmitReport(actor) && '员工', canManageReports(actor) && '负责人'].filter(Boolean).join('、');
-      return `已绑定：${actor.name}。角色：${roles}。\n` + help(actor, Boolean(this.transcribe), this.channel === 'wecom');
+      return `已绑定：${actor.name}。角色：${roles}。\n` + help(actor, Boolean(this.transcribe), this.channel === 'wecom', Boolean(this.agent));
     }
     if (this.channel === 'wecom' && t.meta.messageType === 'text' && /^(查看|显示)草稿$/.test(text)) {
       const draft = this.local.latest(actor.feishuOpenId, t.meta.chatId);
@@ -112,7 +120,7 @@ export class DailyReportService {
     const voiceInput = t.meta.messageType === 'audio' || text === '重试语音';
     let materialTrigger = t;
     if (voiceInput) {
-      if (!canSubmitReport(actor)) return '目前语音用于员工记录周报，查询请发送文字。' + help(actor, Boolean(this.transcribe), this.channel === 'wecom');
+      if (!this.agent && !canSubmitReport(actor)) return '目前语音用于员工记录周报，查询请发送文字。' + help(actor, Boolean(this.transcribe), this.channel === 'wecom');
       if (!this.transcribe) return voiceFailureReply('VOICE_DISABLED');
       if (t.meta.messageType !== 'audio') {
         const previous = this.local.latestVoice(actor.feishuOpenId, t.meta.chatId);
@@ -138,14 +146,32 @@ export class DailyReportService {
       if (previousDraft && ['confirmed', 'cancelled', 'superseded'].includes(previousDraft.state)) return '这条语音已经处理过，请发送新的工作记录；查看周报可发送“查询我最近的周报”。';
     }
     if (text.length > 8000) return '内容过长，请将一次周报控制在8000字以内。';
-    let intent;
-    try { intent = parseIntent(text, materialTrigger.at, actor, this.config.participants); }
-    catch (e) { return e.message; }
-    // Speech is material for a draft, never authorization to confirm/cancel a record or run a query.
+    if (/^(?:提交日报|日报(?:帮助|[:：]|$))|^(?:查询|查看|看看).*日报/.test(text)) return '现在按整周提交和查询周报。请发送本周工作、下周工作，或发送“查询我最近的周报”。旧日报不作为周报返回。';
+    let intent; let plan;
+    // Confirmation/cancellation remains literal text or an authenticated card, never a model decision.
+    const control = /^(确认|取消)|^提交(?:\s|$)|^(重试|重新整理|帮助|周报帮助|周报|开始|help)$/i.test(text);
+    try {
+      if (this.agent && !control) {
+        plan = await this.agent.route({ ...t, at: materialTrigger.at }, actor, text);
+        if (plan.action === 'chat') return this.converse({ ...t, text });
+        if (plan.action === 'clarify') return '请说明要整理周报，还是查询某位员工的哪个事项；查询可直接说“我的中期汇报什么时候”。';
+        if (plan.action === 'query') {
+          const reply = await this.agent.query(t, actor, text, plan); this.modelStatus = 'ready'; return reply;
+        }
+        intent = this.agent.draftIntent(text, materialTrigger.at, plan.action === 'edit' || Boolean(this.local.editing(actor.feishuOpenId, t.meta.chatId)));
+      } else intent = parseIntent(text, materialTrigger.at, actor, this.config.participants);
+    }
+    catch (e) {
+      if (!this.agent) return e.message;
+      this.modelStatus = safeError(e); this.log(`report-agent:${this.modelStatus}`);
+      return '周报助手暂时未能完成本次理解或查询，请稍后重试，或补充员工姓名、事项和周次。尚未提交任何周报。';
+    }
+    // The Agent has already handled read-only voice queries. Speech never authorizes confirm/cancel.
+    if (voiceInput && this.agent && intent.kind !== 'draft') return '语音可用于记录、修改或查询工作安排；确认、取消请使用草稿卡片按钮或完整文字指令。';
     if (voiceInput && intent.kind !== 'draft' && this.channel === 'wecom') return '语音已转成文字。语音用于记录或补充工作；请点击草稿卡片确认或放弃，查询请发送文字。';
     if (voiceInput && intent.kind !== 'draft') return '语音已转成文字。语音用于记录工作内容；查询、确认和取消请发送文字，确认时请复制草稿末尾的完整编号。';
     if (intent.kind === 'legacyHelp') return '现在按整周提交和查询周报。请发送本周工作、下周工作，或发送“查询我最近的周报”。旧日报不作为周报返回。';
-    if (intent.kind === 'help') return help(actor, Boolean(this.transcribe), this.channel === 'wecom');
+    if (intent.kind === 'help') return help(actor, Boolean(this.transcribe), this.channel === 'wecom', Boolean(this.agent));
     if (intent.kind === 'confirmationHelp') return '请复制草稿末尾的完整确认指令，例如“确认 A1B2C3D4E5F6”，避免误提交其他草稿。';
     if (intent.kind === 'confirm' || intent.kind === 'cancel') return this.confirm(t, actor, intent);
     if (intent.kind === 'query') return this.query(t, actor, intent);
@@ -164,7 +190,7 @@ export class DailyReportService {
     } else {
       let raw = intent.text;
       const editing = this.channel === 'wecom' ? this.local.editing(actor.feishuOpenId, t.meta.chatId) : null;
-      if (/^修改\s*[:：]/.test(text) || editing) {
+      if (/^修改\s*[:：]/.test(text) || editing || plan?.action === 'edit') {
         const previous = editing || this.local.latest(actor.feishuOpenId, t.meta.chatId);
         if (!previous) return '还没有可修改的周报，请先发送工作记录。';
         raw = `${previous.raw}\n员工补充或更正：${text.replace(/^修改\s*[:：]\s*/, '')}`;
@@ -185,6 +211,7 @@ export class DailyReportService {
       }
     }
     if (!isStructuredReport(draft.body)) return '这份草稿使用旧格式，请回复“重新整理”，查看新草稿后再确认。';
+    if (this.agent) this.agent.remember(t, actor, { names: [actor.name], terms: plan?.terms || [], action: 'draft', range: periodOf(draft) });
     return this.preview(t, actor, draft, voiceInput);
   }
   preview(t, actor, draft, voice = false) {

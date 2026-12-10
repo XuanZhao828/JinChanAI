@@ -99,7 +99,7 @@ export class WecomChannel {
       } finally { clearTimeout(timer); await pendingUpdate; this.cardReplies.delete(t.meta.reqId); }
       return;
     }
-    if (result === 'stored') {
+    if (result === 'stored' && t.meta.direct === true) {
       // Progress and the complete draft share one text stream. Cards are delivered
       // separately: the live long-connection endpoint silently ignored combined cards.
       try { await this.replyText(t, '正在处理…', false); }
