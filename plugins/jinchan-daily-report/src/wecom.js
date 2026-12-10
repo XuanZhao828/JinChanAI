@@ -1,6 +1,7 @@
 import SDK from '@wecom/aibot-node-sdk';
 import { readFileSync, statSync } from 'node:fs';
 import { normalizeWecomMessage, normalizeWecomCardEvent } from './wecom-protocol.js';
+import { isPrivateReportRequest } from './chat.js';
 import { createHash } from 'node:crypto';
 
 export function loadWecomCredentials(config) {
@@ -10,12 +11,41 @@ export function loadWecomCredentials(config) {
   return { botId: value.botId, secret: value.secret };
 }
 const streamId = t => 'jdr-' + createHash('sha256').update(t.id).digest('hex').slice(0, 32);
+/** Report and identity material in a group stays on the private weekly-report flow. */
+const groupReportFlow = isPrivateReportRequest;
+/** WeCom active markdown has a byte cap; split long agent replies instead of dropping them. */
+function chunks(text, limit = 3500) {
+  if (Buffer.byteLength(text) <= limit) return [text];
+  const parts = []; let current = '';
+  for (const line of text.split('\n')) {
+    const next = current ? `${current}\n${line}` : line;
+    if (Buffer.byteLength(next) <= limit) { current = next; continue; }
+    if (current) { parts.push(current); current = ''; }
+    let rest = line;
+    while (Buffer.byteLength(rest) > limit) {
+      let cut = rest.length;
+      while (cut > 0 && Buffer.byteLength(rest.slice(0, cut)) > limit) cut--;
+      parts.push(rest.slice(0, cut)); rest = rest.slice(cut);
+    }
+    current = rest;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+/** Keep a one-shot response_url body within the API's UTF-8 byte limit. */
+function truncateBytes(text, limit) {
+  if (Buffer.byteLength(text) <= limit) return text;
+  let cut = text.length;
+  while (cut > 0 && Buffer.byteLength(text.slice(0, cut)) > limit - 3) cut--;
+  return `${text.slice(0, cut)}…`;
+}
 
 export class WecomChannel {
-  constructor({ config, credentials, receive, tick, cardStatus, cardJournal, log = () => {}, Client = SDK.WSClient }) {
-    Object.assign(this, { config, receive, tick, cardStatus, cardJournal, log });
+  constructor({ config, credentials, receive, orchestrate, tick, cardStatus, cardJournal, log = () => {}, Client = SDK.WSClient }) {
+    Object.assign(this, { config, receive, orchestrate, tick, cardStatus, cardJournal, log });
     this.state = 'starting'; this.error = null; this.stopped = false; this.active = new Set();
     this.cardReplies = new Map();
+    this.usedResponseUrls = new Set(); this.lastSend = null;
     this.receipts = { direct: 0, group: 0, lastAt: null };
     this.cardDelivery = { mode: 'standalone', accepted: 0, fallbacks: 0, lastAcceptedAt: null, lastError: null };
     // SDK diagnostics can include callback content. Expose only bounded error codes in our health file.
@@ -45,6 +75,13 @@ export class WecomChannel {
     const t = normalizeWecomCardEvent(frame, this.config.botId) || normalizeWecomMessage(frame, this.config.botId);
     if (!t) return;
     this.receipts[t.meta.direct ? 'direct' : 'group']++; this.receipts.lastAt = new Date().toISOString();
+    // Group mentions that are not report/identity material enter Superagent orchestration.
+    // Private chats, cards and report material keep the existing weekly-report flow.
+    if (t.meta.direct === false && this.orchestrate && t.meta.messageType !== 'card' && !groupReportFlow(t.text)) {
+      // No immediate acknowledgement: the group receives only the completed result.
+      await this.orchestrate(t);
+      return;
+    }
     const result = await this.receive(t);
     if (result === 'filtered') return;
     if (t.meta.messageType === 'card') {
@@ -81,6 +118,57 @@ export class WecomChannel {
   replyText(t, content, finish) {
     const frame = { headers: { req_id: t.meta.reqId } };
     return this.client.replyStream(frame, streamId(t), content, finish);
+  }
+  /** Proactively send an orchestrator reply to a group (no callback frame or five-minute window). */
+  async sendActive(chatid, text) {
+    if (this.stopped || this.state !== 'ready') throw new Error('WECOM_OFFLINE');
+    if (typeof chatid !== 'string' || !chatid) throw new Error('WECOM_NO_CHAT');
+    let frame;
+    for (const content of chunks(text)) {
+      frame = await this.client.sendMessage(chatid, { msgtype: 'markdown', markdown: { content } });
+    }
+    this.lastSend = { mode: 'active', at: new Date().toISOString(), errcode: frame?.errcode ?? null, errmsg: frame?.errmsg ?? null };
+    this.error = null;
+  }
+  /**
+   * Deliver an orchestrator message to WeCom. The callback's one-shot response_url is the supported
+   * active path (notably for groups); a fresh callback may use the passive stream, and the WS active
+   * send is the last resort.
+   */
+  async sendTo(address, text) {
+    if (this.stopped || this.state !== 'ready') throw new Error('WECOM_OFFLINE');
+    const url = typeof address.responseUrl === 'string' ? address.responseUrl : '';
+    if (url && !this.usedResponseUrls.has(url)) {
+      this.usedResponseUrls.add(url);
+      try {
+        const result = await this.postResponse(url, text);
+        this.lastSend = { mode: 'response_url', at: new Date().toISOString(), errcode: result?.errcode ?? null, errmsg: result?.errmsg ?? null };
+        if (result?.errcode === 0) { this.error = null; return; }
+      } catch (e) {
+        this.lastSend = { mode: 'response_url', at: new Date().toISOString(), error: String(e?.message ?? e) };
+      }
+    }
+    const receivedAt = Date.parse(String(address.receivedAt ?? ''));
+    if (address.reqId && Number.isFinite(receivedAt) && Date.now() - receivedAt <= 4.5 * 60 * 1000) {
+      try {
+        await this.client.replyStream({ headers: { req_id: String(address.reqId) } },
+          'jdr-' + createHash('sha256').update(String(address.reqId)).digest('hex').slice(0, 32),
+          truncateBytes(text, 20_000), true);
+        this.lastSend = { mode: 'passive', at: new Date().toISOString() };
+        this.error = null; return;
+      } catch (e) {
+        this.lastSend = { mode: 'passive', at: new Date().toISOString(), error: String(e?.message ?? e) };
+      }
+    }
+    await this.sendActive(address.groupId, text);
+  }
+  async postResponse(url, text) {
+    const content = truncateBytes(text, 20_000);
+    const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ msgtype: 'markdown', markdown: { content } }) });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(`WECOM_RESPONSE_HTTP_${response.status}`);
+    return body;
   }
   async send(t, text, _id, card) {
     if (this.stopped || this.state !== 'ready') throw new Error('WECOM_OFFLINE');

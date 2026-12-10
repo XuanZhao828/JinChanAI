@@ -11,6 +11,8 @@ export function isWorkMaterial(text) {
     || /(?:这周|本周|上周|下周|周[一二三四五六日天]|今天|昨天|昨日|前天|\d{4}-\d{2}-\d{2})/.test(text)
       && /完成|做了|修复|开发|处理|整理|跟进|参加|拜访|对接|沟通|开会|联调|测试|交付|去|签署|签订|调整|准备|计划|安装|编写|接待|收集/.test(text);
 }
+/** Group material that must stay in the private weekly-report flow rather than general chat. */
+export const isPrivateReportRequest = text => isReportRequest(text) || isWorkMaterial(text);
 export function createChatter(llm, route, lifetime) {
   return async (text, history, group) => {
     const signal = AbortSignal.any([lifetime, AbortSignal.timeout(90000)]);

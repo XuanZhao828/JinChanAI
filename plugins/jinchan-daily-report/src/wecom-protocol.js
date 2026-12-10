@@ -7,6 +7,15 @@ export const wecomMessageId = (bot, message) => `wecom:${hash([bot, message])}`;
 export const wecomCardEventId = (bot, message) => `wecom-card:${hash([bot, message])}`;
 export const wecomChatId = (bot, user) => `wecom:${hash([bot, user])}`;
 export const wecomGroupChatId = (bot, group) => `wecom:${hash(['group', bot, group])}`;
+/** Only the official WeCom active-reply URL may be POSTed back; ignore any other callback URL. */
+export function trustedResponseUrl(value) {
+  if (typeof value !== 'string') return undefined;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && parsed.hostname === 'qyapi.weixin.qq.com'
+      && parsed.pathname === '/cgi-bin/aibot/response' ? value : undefined;
+  } catch { return undefined; }
+}
 
 /** Template-card events arrive on the same authenticated socket, not as user-supplied text. */
 export function normalizeWecomCardEvent(frame, botId, now = Date.now()) {
@@ -41,6 +50,7 @@ export function normalizeWecomMessage(frame, botId, now = Date.now()) {
     text: text.slice(0, 8001), meta: {
       botId, direct, chatId: direct ? wecomChatId(botId, b.from.userid) : wecomGroupChatId(botId, b.chatid), messageId: b.msgid,
       ...(!direct ? { groupId: b.chatid } : {}),
+      ...(trustedResponseUrl(b.response_url) ? { responseUrl: trustedResponseUrl(b.response_url) } : {}),
       reqId: frame.headers.req_id, receivedAt: new Date(now).toISOString(),
       messageType: b.msgtype === 'voice' ? 'audio' : b.msgtype === 'text' ? 'text' : 'unsupported',
     },

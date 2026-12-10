@@ -41,7 +41,10 @@ export class Replies extends EnginePart {
    * and a person wrote it.
    */
   acknowledgeAccepted(ticketId: string, trigger: Trigger, text: string): void {
-    if (trigger.channel && trigger.human) this.options.outbox.send({ id: key('ack', trigger.id), channel: trigger.channel, text, kind: 'acknowledgement', ticketId })
+    // A Source may ask for results only (silentAcknowledgement); the acceptance is still recorded by the ticket.
+    if (trigger.channel && trigger.human && trigger.meta.silentAcknowledgement !== true) {
+      this.options.outbox.send({ id: key('ack', trigger.id), channel: trigger.channel, text, kind: 'acknowledgement', ticketId })
+    }
   }
   /** Withdraw a ticket's question for a person from the outbox, unless it went out already. */
   withdrawAttention(attentionId: string): void { this.options.outbox.withdraw(key('attention-reply', attentionId)) }
@@ -55,11 +58,12 @@ export class Replies extends EnginePart {
     if (!trigger.channel) throw new UserError('ackNoChannel')
     const id = key('ack', trigger.id)
     const existing = this.options.outbox.status(id)
+    const silent = trigger.meta.silentAcknowledgement === true
     if (!existing && !trigger.human) throw new UserError('ackNotPerson')
-    // Preserve the automatic or first queued acknowledgement.
-    if (!existing) this.options.outbox.send({ id, channel: trigger.channel, text: request.text, kind: 'acknowledgement', ticketId: ticket.id })
+    // Preserve the automatic or first queued acknowledgement; a silent Source takes it up without posting.
+    if (!existing && !silent) this.options.outbox.send({ id, channel: trigger.channel, text: request.text, kind: 'acknowledgement', ticketId: ticket.id })
     this.takeUp(ticket.id, trigger.id)
-    return { id, status: this.options.outbox.status(id) ?? 'pending', reused: existing !== undefined }
+    return { id, status: silent ? 'sent' : this.options.outbox.status(id) ?? 'pending', reused: existing !== undefined }
   }
   private answer(request: Exclude<ReplyRequest, { purpose: 'acknowledgement' }>): Reply {
     const trigger = request.triggerId ? this.repo.triggers.get(request.triggerId) : undefined

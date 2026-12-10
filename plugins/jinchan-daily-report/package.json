@@ -18,6 +18,7 @@
     "@wecom/aibot-node-sdk": "1.0.6",
     "mysql2": "3.26.1",
     "ogg-opus-decoder": "1.7.5",
-    "sherpa-onnx-node": "2.0.3"
+    "sherpa-onnx-node": "2.0.3",
+    "zod": "4.4.3"
   }
 }

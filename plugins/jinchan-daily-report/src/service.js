@@ -5,7 +5,7 @@ import { isStructuredReport, renderReportBody, renderStoredReport } from './repo
 import { MAX_TRANSCRIPT_CHARS, voiceFailure, voiceFailureReply } from './voice.js';
 import { reportCard } from './wecom-cards.js';
 import { validWecomTrigger } from './wecom-protocol.js';
-import { isReportRequest, isWorkMaterial } from './chat.js';
+import { isReportRequest, isWorkMaterial, isPrivateReportRequest } from './chat.js';
 import { canSubmitReport, canManageReports } from './roles.js';
 
 const help = (actor, voiceEnabled, cards = false) => [canSubmitReport(actor)
@@ -79,7 +79,7 @@ export class DailyReportService {
       if (t.meta.messageType === 'card') return this.handleCard(t, actor);
       const text = t.text.trim();
       if (t.meta.direct !== true) {
-        if (isReportRequest(text)) return '周报提交、确认、查询和身份绑定请私聊机器人。群里可以 @我进行普通聊天。';
+        if (isPrivateReportRequest(text)) return '周报提交、确认、查询和身份绑定请私聊机器人。群里可以 @我进行普通聊天。';
         return this.converse(t);
       }
       // Explicit report requests and employee work material keep the existing confirmation workflow.

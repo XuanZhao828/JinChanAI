@@ -124,6 +124,18 @@ describe('eval', () => {
     expect(h.outbox).toEqual([{ id: key('ack', '1'), channel: trigger('1').channel, text: 'ok', kind: 'acknowledgement', ticketId: ticket.id }])
     expect(h.executor.start).toHaveBeenCalledOnce()
   })
+  it('records acceptances and worker acknowledgements silently when the Source asks for results only', () => {
+    const h = harness()
+    h.engine.receive(trigger('1', { meta: { silentAcknowledgement: true } })); h.pump()
+    const decision = h.decide(h.requests.at(-1)!, { kind: 'accept', title: 'Fix', scope: 'small', reason: 'requested', acknowledgement: 'ok' })
+    h.settle()
+    const ticket = h.repo.tickets.get(decision.ticketId!)!
+    expect(h.outbox).toEqual([])
+    expect(h.engine.reply({ purpose: 'acknowledgement', ticketId: ticket.id, triggerId: '1', text: 'On it' }))
+      .toEqual({ id: key('ack', '1'), status: 'sent', reused: false })
+    expect(h.outbox).toEqual([])
+    expect(h.repo.triggers.disposition('1')?.acked).toEqual([ticket.id])
+  })
   it('refuses to decide an eval that a later eval replaced, and decides the later one', async () => {
     const h = harness()
     h.engine.receive(trigger('1')); h.pump()
